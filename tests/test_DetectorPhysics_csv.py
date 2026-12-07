@@ -26,12 +26,10 @@ class TestDetectorPhysicsCsv(unittest.TestCase):
 
         cls.input_file = os.path.join(cls.temp_dir.name, "test.csv")
 
-        cls.test_context.set_config(
-            {
-                "input_file": cls.input_file,
-                "entry_stop": 5,
-            }
-        )
+        cls.test_context.set_config({
+            "input_file": cls.input_file,
+            "entry_stop": 5,
+        })
 
         cls.run_number = "TestRun_00000"
 

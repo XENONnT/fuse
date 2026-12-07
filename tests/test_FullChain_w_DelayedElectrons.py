@@ -23,15 +23,13 @@ class TestFullChainwDelayedElectrons(unittest.TestCase):
             simulation_config=test_simulation_config,
         )
 
-        cls.test_context.set_config(
-            {
-                "path": cls.temp_dir.name,
-                "file_name": test_root_file_name,
-                "entry_stop": 5,
-                "enable_delayed_electrons": True,
-                "photoionization_modifier": 0.01,
-            }
-        )
+        cls.test_context.set_config({
+            "path": cls.temp_dir.name,
+            "file_name": test_root_file_name,
+            "entry_stop": 5,
+            "enable_delayed_electrons": True,
+            "photoionization_modifier": 0.01,
+        })
 
         cls.run_number = "TestRun_00000"
 

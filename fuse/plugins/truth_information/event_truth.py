@@ -41,21 +41,17 @@ class EventTruth(strax.Plugin):
 
             result["x_truth"][i] = s2["average_x_of_contributing_clusters"]
             result["y_truth"][i] = s2["average_y_of_contributing_clusters"]
-            result["z_truth"][i] = np.mean(
-                [
-                    s2["average_z_of_contributing_clusters"],
-                    s1["average_z_of_contributing_clusters"],
-                ]
-            )
+            result["z_truth"][i] = np.mean([
+                s2["average_z_of_contributing_clusters"],
+                s1["average_z_of_contributing_clusters"],
+            ])
 
             result["x_obs_truth"][i] = s2["average_x_obs_of_contributing_clusters"]
             result["y_obs_truth"][i] = s2["average_y_obs_of_contributing_clusters"]
-            result["z_obs_truth"][i] = np.mean(
-                [
-                    s2["average_z_obs_of_contributing_clusters"],
-                    s1["average_z_obs_of_contributing_clusters"],
-                ]
-            )
+            result["z_obs_truth"][i] = np.mean([
+                s2["average_z_obs_of_contributing_clusters"],
+                s1["average_z_obs_of_contributing_clusters"],
+            ])
 
             result["s1_observable_energy_truth"][i] = s1["observable_energy_truth"]
             result["s2_observable_energy_truth"][i] = s2["observable_energy_truth"]
