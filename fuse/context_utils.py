@@ -3,7 +3,6 @@ import strax
 import straxen
 from straxen import URLConfig
 from copy import deepcopy
-from scipy import interpolate
 import logging
 
 logging.basicConfig(handlers=[logging.StreamHandler()])
@@ -205,32 +204,28 @@ def apply_mc_overrides(context, config_file):
 
 @URLConfig.register("nveto_pmt_qe")
 def nveto_pmt_qe_dict(data):
-    """Get NV PMT quantum efficiecny values and interpolate."""
+    """Interpolate quantum efficiency [%] vs wavelength [nm] for the 120 NV
+    PMTs."""
+    from scipy.interpolate import interp1d
 
-    QE_array_n = []
-    # nVeto
-    for i in np.arange(2000, 2120):
-        QE_array_n.append(
-            interpolate.interp1d(
-                data["nv_pmt_qe_wavelength"],
-                data["nv_pmt_qe"][str(i)],
-                bounds_error=False,
-                fill_value=0,
-            )
+    return [
+        interp1d(
+            data["nv_pmt_qe_wavelength"],
+            data["nv_pmt_qe"][str(i)],
+            bounds_error=False,
+            fill_value=0,
         )
-
-    pmt_id = list(np.arange(2000, 2120))
-    QE_array = QE_array_n
-
-    return QE_array
-    # pd_dict = {"pmt_id": pmt_id, "QE": QE_array}
-
-    # return pd_dict
+        for i in range(2000, 2120)
+    ]
 
 
 @URLConfig.register("nveto_spe")
 def nveto_spe_dict(data_spe):
-    """Get dictionary with NV SPE parameters."""
+    """Index the single-photoelectron response by NV PMT channel."""
+    # These large tabulated SPE resources are plain JSON. Avoid the slower
+    # comment parser used by general simulation configuration files.
+    if isinstance(data_spe, str):
+        import json
 
-    data_dict = {entry["pmtID"]: entry for entry in data_spe}
-    return data_dict
+        data_spe = json.loads(data_spe)
+    return {int(entry["pmtID"]): entry for entry in data_spe}

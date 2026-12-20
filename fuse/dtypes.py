@@ -52,11 +52,13 @@ cluster_misc_fields = [
     (("Time of the interaction [ns]", "t"), np.float64),
     (("Mass number of the interacting particle", "A"), np.int16),
     (("Charge number of the interacting particle", "Z"), np.int16),
+]
+
+volume_properties_fields = [
     (("Xenon density at the cluster position", "xe_density"), np.float32),
     (("ID of the volume in which the cluster occured", "vol_id"), np.int8),
     (("Flag indicating if a cluster can create a S2 signal", "create_S2"), np.bool_),
 ]
-
 
 quanta_fields = [
     (("Number of photons at interaction position", "photons"), np.int32),
@@ -79,9 +81,17 @@ propagated_photons_fields = [
 ]
 
 
-# @ Experts: Please add a description of the fields in the dtype
-# See fields above for inspiration.
-# Is float64 necessary? Switch to float32 if possible to save space.
+# Photon energy in eV, relative time in ns, PMT channel and Geant4 event identifier.
+neutron_veto_photon_fields = [
+    ("pmthitEnergy", np.float32),
+    ("pmthitTime", np.float64),
+    ("pmthitID", np.int16),
+    ("evtid", np.int32),
+]
+
+
+# The response currently predicts area [PE] only. Shape fields are reserved for
+# compatibility with downstream hitlet consumers, and remain zero.
 neutron_veto_hitlet_dtype = [
     ("area", np.float64),
     ("amplitude", np.float64),

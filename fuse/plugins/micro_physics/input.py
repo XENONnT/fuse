@@ -1,5 +1,5 @@
 import os
-from typing import Tuple
+from typing import Tuple, Union
 
 import uproot
 import awkward as ak
@@ -8,9 +8,12 @@ import pandas as pd
 import strax
 import straxen
 
-from numba import njit
-
-from ...dtypes import g4_fields, primary_positions_fields, deposit_positions_fields
+from ...dtypes import (
+    g4_fields,
+    primary_positions_fields,
+    deposit_positions_fields,
+    neutron_veto_photon_fields,
+)
 from ...common import (
     stable_sort,
     stable_argsort,
@@ -18,7 +21,6 @@ from ...common import (
     reshape_awkward,
     dynamic_chunking,
     awkward_to_flat_numpy,
-    dynamic_chunking_two_outputs,
 )
 from ...plugin import FuseBasePlugin
 
@@ -28,37 +30,23 @@ export, __all__ = strax.exporter()
 # Remove the path and file name option from the config and do this with the run_number??
 @export
 class ChunkInput(FuseBasePlugin):
-    """Plugin to read XENONnT Geant4 root or csv files for the TPC and NV
-    detector.
+    """Plugin to read XENONnT Geant4 root or csv files.
 
     The plugin can distribute the events in time based on a source rate
     and will create multiple chunks of data if needed.
     """
 
-    __version__ = "0.4.0"
+    __version__ = "0.4.1"
 
     depends_on: Tuple = tuple()
-    provides = ("geant4_interactions", "nv_pmthits")
+    provides: Union[str, Tuple[str, ...]] = "geant4_interactions"
 
-    dtype_tpc = deposit_positions_fields + g4_fields + primary_positions_fields + strax.time_fields
-
-    dtype_nv = [
-        ("pmthitEnergy", np.float32),
-        ("pmthitTime", np.float32),
-        ("pmthitID", np.int16),
-        ("evtid", np.int32),
-    ]
-    dtype_nv = dtype_nv + strax.time_fields
-
-    dtype = dict()
-    dtype["geant4_interactions"] = dtype_tpc
-    dtype["nv_pmthits"] = dtype_nv
-
-    data_kind = {"geant4_interactions": "geant4_interactions", "nv_pmthits": "nv_pmthits"}
+    dtype = deposit_positions_fields + g4_fields + primary_positions_fields + strax.time_fields
 
     save_when = strax.SaveWhen.TARGET
 
     source_done = False
+    neutron_veto_output = False
 
     # Config options
     path = straxen.URLConfig(
@@ -104,10 +92,10 @@ class ChunkInput(FuseBasePlugin):
         help="All interactions happening after this time (including the event time) will be cut",
     )
 
-    file_size_limit = straxen.URLConfig(
-        default=500,
+    n_interactions_per_chunk = straxen.URLConfig(
+        default=1e5,
         type=(int, float),
-        help="Target file size limit in MB",
+        help="Minimum number of interaction per chunk",
     )
 
     entry_start = straxen.URLConfig(
@@ -131,6 +119,13 @@ class ChunkInput(FuseBasePlugin):
     nr_only = straxen.URLConfig(
         default=False,
         type=bool,
+        help="Filter only nuclear recoil events "
+        "(maximum ER energy deposit according to maximal_er_energy)",
+    )
+
+    maximal_er_energy = straxen.URLConfig(
+        default=10,
+        type=(int, float),
         help="Filter only nuclear recoil events (maximum ER energy deposit 10 keV)",
     )
 
@@ -146,12 +141,6 @@ class ChunkInput(FuseBasePlugin):
         help="Time length of the last chunk",
     )
 
-    nv_output = straxen.URLConfig(
-        default=True,
-        type=bool,
-        help="Decide if you want to have NV output or not",
-    )
-
     def setup(self):
         super().setup()
 
@@ -165,48 +154,29 @@ class ChunkInput(FuseBasePlugin):
             cut_delayed=self.cut_delayed,
             first_chunk_left=self.first_chunk_left,
             last_chunk_length=self.last_chunk_length,
-            file_size_limit=self.file_size_limit,
+            n_interactions_per_chunk=self.n_interactions_per_chunk,
             arg_debug=self.debug,
             outer_cylinder=None,  # This is not running
             entry_start=self.entry_start,
             entry_stop=self.entry_stop,
             cut_by_eventid=self.cut_by_eventid,
             cut_nr_only=self.nr_only,
+            maximal_er_energy=self.maximal_er_energy,
             fixed_event_spacing=self.fixed_event_spacing,
             log=self.log,
-            neutron_veto_output=self.nv_output,
+            neutron_veto_output=self.neutron_veto_output,
+            file_size_limit=getattr(self, "file_size_limit", 500),
         )
         self.file_reader_iterator = self.file_reader.output_chunk()
 
     def compute(self):
         try:
-
-            if self.nv_output:
-                chunk_data, chunk_left, chunk_right, source_done, nv_chunk_data = next(
-                    self.file_reader_iterator
-                )
-                chunk_data["endtime"] = chunk_data["time"]
-                nv_chunk_data["endtime"] = nv_chunk_data["time"]
-
-            else:
-                chunk_data, chunk_left, chunk_right, source_done = next(self.file_reader_iterator)
-                chunk_data["endtime"] = chunk_data["time"]
-                nv_chunk_data = np.zeros(0, dtype=self.dtype["nv_pmthits"])
+            chunk_data, chunk_left, chunk_right, source_done = next(self.file_reader_iterator)
+            chunk_data["endtime"] = chunk_data["time"]
 
             self.source_done = source_done
 
-            result = {
-                "geant4_interactions": self.chunk(
-                    start=chunk_left,
-                    end=chunk_right,
-                    data=chunk_data,
-                    data_type="geant4_interactions",
-                ),
-                "nv_pmthits": self.chunk(
-                    start=chunk_left, end=chunk_right, data=nv_chunk_data, data_type="nv_pmthits"
-                ),
-            }
-            return result
+            return self.chunk(start=chunk_left, end=chunk_right, data=chunk_data)
 
         except StopIteration:
             raise RuntimeError("Bug in chunk building!")
@@ -226,6 +196,38 @@ class ChunkInput(FuseBasePlugin):
         return self.ready
 
 
+@export
+class ChunkInputWithNV(ChunkInput):
+    """Read TPC interactions and NV photons on a common Geant4 event clock."""
+
+    __version__ = "0.5.0"
+    neutron_veto_output = True
+    provides = ("geant4_interactions", "nv_pmthits")
+    data_kind = {name: name for name in provides}
+    dtype = {
+        "geant4_interactions": ChunkInput.dtype,
+        "nv_pmthits": neutron_veto_photon_fields + strax.time_fields,
+    }
+
+    file_size_limit = straxen.URLConfig(
+        default=500,
+        type=(int, float),
+        help="Joint uncompressed target size [MB]. Split only in a safe time gap.",
+    )
+
+    def is_ready(self, chunk_i):
+        # The input is a local file. No polling delay is needed between chunks.
+        return not self.source_done
+
+    def compute(self):
+        tpc, left, right, self.source_done, hits = next(self.file_reader_iterator)
+        result = {}
+        for name, data in (("geant4_interactions", tpc), ("nv_pmthits", hits)):
+            data["endtime"] = data["time"]
+            result[name] = self.chunk(start=left, end=right, data=data, data_type=name)
+        return result
+
+
 class file_loader:
     """Load the complete root file and return interactions in chunks."""
 
@@ -236,7 +238,6 @@ class file_loader:
         random_number_generator,
         separation_scale=1e8,
         event_rate=1,
-        file_size_limit=500,
         subtract_first_interaction_time=True,
         n_interactions_per_chunk=500,
         cut_delayed=4e12,
@@ -249,9 +250,11 @@ class file_loader:
         entry_stop=None,
         cut_by_eventid=False,
         cut_nr_only=False,
+        maximal_er_energy=10,
         fixed_event_spacing=False,
         log=None,
         neutron_veto_output=False,
+        file_size_limit=500,
     ):
         self.directory = directory
         self.file_name = file_name
@@ -259,7 +262,6 @@ class file_loader:
         self.rng = random_number_generator
         self.separation_scale = separation_scale
         self.event_rate = event_rate / 1e9  # Conversion to ns
-        self.file_size_limit = file_size_limit
         self.subtract_first_interaction_time = subtract_first_interaction_time
         self.n_interactions_per_chunk = n_interactions_per_chunk
         self.cut_delayed = cut_delayed
@@ -272,10 +274,13 @@ class file_loader:
         self.entry_stop = entry_stop
         self.cut_by_eventid = cut_by_eventid
         self.cut_nr_only = cut_nr_only
+        self.maximal_er_energy = maximal_er_energy
         self.fixed_event_spacing = fixed_event_spacing
         self.log = log
-        self.neutron_veto_output = neutron_veto_output
 
+        self.neutron_veto_output = neutron_veto_output
+        self.file_size_limit = file_size_limit
+        self.nv_dtype = neutron_veto_photon_fields + strax.time_fields
         self.file = os.path.join(self.directory, self.file_name)
 
         self.dtype = deposit_positions_fields + g4_fields
@@ -283,18 +288,6 @@ class file_loader:
         # Remove eventid as it is not in the usual root or csv file
         self.columns.remove("eventid")
         self.dtype += primary_positions_fields + strax.time_fields
-
-        # Set the nveto dtype -> move to dtype file later!!!!
-        if self.neutron_veto_output:
-            self.nv_dtype = [
-                ("pmthitEnergy", np.float32),
-                ("pmthitTime", np.float32),
-                ("pmthitID", np.int16),
-                ("evtid", np.int32),
-            ]
-            self.nv_dtype = self.nv_dtype + strax.time_fields
-
-            self.neutron_veto_column_names = ["pmthitEnergy", "pmthitTime", "pmthitID"]
 
         # Prepare cut for root and csv case
         if self.outer_cylinder:
@@ -309,13 +302,14 @@ class file_loader:
     def output_chunk(self):
         """Function to return one chunk of data from the root or csv file."""
 
+        if self.neutron_veto_output:
+            if self.file_type != "root":
+                raise ValueError("Joint TPC and NV input requires a Geant4 ROOT file")
+            yield from self._joint_chunks()
+            return
+
         if self.file_type == "root":
-            if self.neutron_veto_output:
-                interactions, n_simulated_events, start, stop, nv_interactions = (
-                    self._load_root_file()
-                )
-            else:
-                interactions, n_simulated_events, start, stop = self._load_root_file()
+            interactions, n_simulated_events, start, stop = self._load_root_file()
         elif self.file_type == "csv":
             interactions, n_simulated_events, start, stop = self._load_csv_file()
         else:
@@ -323,56 +317,32 @@ class file_loader:
                 f'Cannot load events from file "{self.file}": .root or .cvs file needed.'
             )
 
-        # Find the global start time of the interactions to keep TPC and NV in sync
-        min_time_TPC = ak.min(interactions["t"], axis=1)
-        if self.neutron_veto_output:
-            min_time_NV = ak.min(nv_interactions["pmthitTime"], axis=1)
-            global_min_time = ak.min([min_time_TPC, min_time_NV], axis=0)
-        else:
-            global_min_time = min_time_TPC
+        # Removing all events with zero energy deposit
+        # m = interactions["ed"] > 0
+
+        if self.cut_nr_only:
+            self.log.info("'nr_only' set to True, keeping only the NR events")
+            interactions = interactions[self._nr_mask(interactions)]
+
+        # Removing all events with no interactions:
+        m = ak.num(interactions["ed"]) > 0
+        # and all events with no deposited energy
+        m = m & (ak.sum(interactions["ed"], axis=1) > 0)
+
+        interactions = interactions[m]
 
         # Sort interactions in events by time and subtract time of the first interaction
         interactions = interactions[ak.argsort(interactions["t"], stable=True)]
 
-        # Remove the global min time from the interactions
+        if self.event_rate > 0 and self.subtract_first_interaction_time:
+            interactions["t"] = interactions["t"] - interactions["t"][:, 0]
+
+        # Adjust event times if necessary
         if self.event_rate > 0:
-            interactions["t"] = interactions["t"] - global_min_time
-
-            if self.neutron_veto_output:
-                nv_interactions = nv_interactions[ak.argsort(nv_interactions["pmthitTime"])]
-                nv_interactions["pmthitTime"] = nv_interactions["pmthitTime"] - global_min_time
-
-            # Now lets distribute the interactions in time making sure that the
-            # detectors stay in sync with each other
-
-            # Right now this only works if there are TPC interactions. For NV only we have to update this part...
-
             num_interactions = len(interactions["t"])
-            if self.fixed_event_spacing:
-                self.log.info("Using fixed event spacing.")
-                event_times = (
-                    np.linspace(
-                        start=0,
-                        stop=num_interactions / self.event_rate,
-                        num=num_interactions,
-                        endpoint=False,
-                    )
-                    + 1e9
-                ).astype(
-                    np.int64
-                )  # ns
-            else:
-                self.log.info("Using random event times.")
-                event_times = self.rng.uniform(
-                    low=start / self.event_rate, high=stop / self.event_rate, size=num_interactions
-                ).astype(np.int64)
-                event_times = stable_sort(event_times)
 
+            event_times = self._event_times(num_interactions, start, stop)
             interactions["time"] = interactions["t"] + event_times
-
-            if self.neutron_veto_output:
-                # Add the same event times to the NV interactions
-                nv_interactions["time"] = nv_interactions["pmthitTime"] + event_times
 
         elif self.event_rate == 0:
             self.log.info("Using event times from provided input file.")
@@ -384,40 +354,14 @@ class file_loader:
                 self.log.warning(msg)
             interactions["time"] = interactions["t"]
 
-            if self.neutron_veto_output:
-                nv_interactions["time"] = nv_interactions["pmthitTime"]
-
         else:
             raise ValueError("Source rate cannot be negative!")
 
-        # Now that all events are distributed in time and the two detectors are still in sync
-        # we can apply some cuts to the data
-
-        if self.cut_nr_only:
-            self.log.info("'nr_only' set to True, keeping only the NR events")
-            m = ((interactions["type"] == "neutron") & (interactions["edproc"] == "hadElastic")) | (
-                interactions["edproc"] == "ionIoni"
-            )
-            e_dep_er = ak.sum(interactions[~m]["ed"], axis=1)
-            e_dep_nr = ak.sum(interactions[m]["ed"], axis=1)
-            interactions = interactions[(e_dep_er < 10) & (e_dep_nr > 0)]
-
-        # Removing all events with no interactions:
-        m = ak.num(interactions["ed"]) > 0
-        # and all events with no deposited energy
-        m = m & (ak.sum(interactions["ed"], axis=1) > 0)
-
-        interactions = interactions[m]
-
-        # TPC delay cut
         interactions = interactions[interactions["t"] < self.cut_delayed]
-
-        if self.neutron_veto_output:
-            # Add all NV specific cuts here, I will just start with the delay cut for now
-            nv_interactions = nv_interactions[nv_interactions["pmthitTime"] < self.cut_delayed]
 
         # Make into a flat numpy array
         interaction_time = awkward_to_flat_numpy(interactions["time"])
+
         # First caclulate sort index for the interaction times
         sort_idx = stable_argsort(interaction_time)
         # and now make it an integer for strax time field
@@ -425,203 +369,193 @@ class file_loader:
         # Sort the interaction times
         interaction_time = interaction_time[sort_idx]
 
-        # Do the same for the NV interactions\
-        if self.neutron_veto_output:
-            nv_interaction_time = awkward_to_flat_numpy(nv_interactions["time"])
-            nv_sort_idx = stable_argsort(nv_interaction_time)
-            nv_interaction_time = nv_interaction_time.astype(np.int64)
-            nv_interaction_time = nv_interaction_time[nv_sort_idx]
+        chunk_idx = dynamic_chunking(
+            interaction_time, scale=self.separation_scale, n_min=self.n_interactions_per_chunk
+        )
 
-        # Chunking the data!
+        unique_chunk_index_values = np.unique(chunk_idx)
 
-        # Move this somewhere else? Is this correct?
-        n_bytes_per_interaction_TPC = 6 * 8 + 5 * 4 + 2 * 2 + 4 * 40
-        n_bytes_per_interaction_NV = 2 * 8 + 3 * 4 + 1 * 2
+        chunk_start = np.array(
+            [interaction_time[chunk_idx == i][0] for i in unique_chunk_index_values]
+        )
+        chunk_end = np.array(
+            [interaction_time[chunk_idx == i][-1] for i in unique_chunk_index_values]
+        )
 
-        if not self.neutron_veto_output:
-            # Start with the TPC only case
+        if (len(chunk_start) > 1) & (len(chunk_end) > 1):
+            gap_length = chunk_start[1:] - chunk_end[:-1]
+            gap_length = np.append(gap_length, gap_length[-1] + self.last_chunk_length)
+            chunk_bounds = chunk_end + np.int64(self.chunk_delay_fraction * gap_length)
+            self.chunk_bounds = np.append(chunk_start[0] - self.first_chunk_left, chunk_bounds)
 
-            time_gaps = interaction_time[1:] - interaction_time[:-1]
-            time_gaps = np.append(time_gaps, 0)  # Add last gap
-
-            chunk_idx = dynamic_chunking(
-                time_gaps,
-                self.file_size_limit,
-                self.separation_scale,
-                n_bytes_per_interaction_TPC,
+        else:
+            self.log.warning(
+                "Only one Chunk created! Only a few events simulated? "
+                "If no, your chunking parameters might not be optimal. "
+                "Try to decrease the source_rate or decrease the n_interactions_per_chunk."
             )
-            unique_chunk_index_values = np.unique(chunk_idx)
+            self.chunk_bounds = [
+                chunk_start[0] - self.first_chunk_left,
+                chunk_end[0] + self.last_chunk_length,
+            ]
 
-            chunk_start = np.array(
-                [interaction_time[chunk_idx == i][0] for i in unique_chunk_index_values]
-            )
-            chunk_end = np.array(
-                [interaction_time[chunk_idx == i][-1] for i in unique_chunk_index_values]
-            )
+        # We need to get the min and max times for each event
+        # to preselect events with interactions in the chunk bounds
+        times_min = ak.to_numpy(ak.min(interactions["time"], axis=1)).astype(np.int64)
+        times_max = ak.to_numpy(ak.max(interactions["time"], axis=1)).astype(np.int64)
 
-            if (len(chunk_start) > 1) & (len(chunk_end) > 1):
-                gap_length = chunk_start[1:] - chunk_end[:-1]
-                gap_length = np.append(gap_length, gap_length[-1] + self.last_chunk_length)
-                chunk_bounds = chunk_end + np.int64(self.chunk_delay_fraction * gap_length)
-                self.chunk_bounds = np.append(chunk_start[0] - self.first_chunk_left, chunk_bounds)
+        # Process and yield each chunk
+        source_done = False
+        self.log.info(f"Simulating data in {len(unique_chunk_index_values)} chunks.")
+        for c_ix, chunk_left, chunk_right in zip(
+            unique_chunk_index_values, self.chunk_bounds[:-1], self.chunk_bounds[1:]
+        ):
+
+            # We do a preselection of the events that have interactions within the chunk
+            # before converting the full array to numpy (which is expensive in terms of memory)
+            m = (times_min <= chunk_right) & (times_max >= chunk_left)
+            current_chunk = interactions[m]
+
+            if len(current_chunk) == 0:
+                current_chunk = np.empty(0, dtype=self.dtype)
 
             else:
-                self.log.warning(
-                    "Only one Chunk created! Only a few events simulated? "
-                    "If no, your chunking parameters might not be optimal. "
-                    "Try to decrease the source_rate or decrease the n_interactions_per_chunk."
+                # Convert the chunk from awkward array to a numpy array
+                current_chunk = full_array_to_numpy(current_chunk, self.dtype)
+
+            # Now we have the chunk of data in strax/numpy format
+            # We can now filter only the interactions within the chunk
+            select_times = current_chunk["time"] >= chunk_left
+            select_times &= current_chunk["time"] <= chunk_right
+            current_chunk = current_chunk[select_times]
+
+            # Sorting each chunk by time within the chunk
+            sort_chunk = stable_argsort(current_chunk["time"])
+            current_chunk = current_chunk[sort_chunk]
+
+            if c_ix == unique_chunk_index_values[-1]:
+                source_done = True
+
+            yield current_chunk, chunk_left, chunk_right, source_done
+
+    def _nr_mask(self, interactions):
+        m = ((interactions["type"] == "neutron") & (interactions["edproc"] == "hadElastic")) | (
+            interactions["edproc"] == "ionIoni"
+        )
+        e_dep_er = ak.sum(interactions[~m]["ed"], axis=1)
+        e_dep_nr = ak.sum(interactions[m]["ed"], axis=1)
+        return (e_dep_er < self.maximal_er_energy) & (e_dep_nr > 0)
+
+    def _event_times(self, num_interactions, start, stop):
+        if self.fixed_event_spacing:
+            self.log.info("Using fixed event spacing.")
+            event_times = (
+                np.linspace(
+                    start=0,
+                    stop=num_interactions / self.event_rate,
+                    num=num_interactions,
+                    endpoint=False,
                 )
-                self.chunk_bounds = [
-                    chunk_start[0] - self.first_chunk_left,
-                    chunk_end[0] + self.last_chunk_length,
-                ]
+                + 1e9
+            ).astype(
+                np.int64
+            )  # ns
+        else:
+            self.log.info("Using random event times.")
+            event_times = self.rng.uniform(
+                low=start / self.event_rate, high=stop / self.event_rate, size=num_interactions
+            ).astype(np.int64)
+            event_times = stable_sort(event_times)
+        return event_times
 
-            # We need to get the min and max times for each event
-            # to preselect events with interactions in the chunk bounds
-            times_min = ak.to_numpy(ak.min(interactions["time"], axis=1)).astype(np.int64)
-            times_max = ak.to_numpy(ak.max(interactions["time"], axis=1)).astype(np.int64)
+    def _joint_chunks(self):
+        """Keep one row per G4 event in both detectors until clocks are
+        assigned."""
+        tpc, _, start, stop, hits = self._load_root_file()
+        if self.event_rate < 0:
+            raise ValueError("Source rate cannot be negative!")
+        if self.file_size_limit <= 0:
+            raise ValueError("file_size_limit must be positive")
+        # Assign a clock slot to each original G4 row, even if both detectors
+        # are empty. The NR selection must not retime the surviving events.
+        shifts = (
+            self._event_times(len(tpc), start, stop)
+            if self.event_rate > 0
+            else np.zeros(len(tpc), dtype=np.int64)
+        )
+        hits = hits[(hits["pmthitID"] >= 2000) & (hits["pmthitID"] < 2120)]
+        active = ak.sum(tpc["ed"], axis=1) > 0
+        keep = active | (ak.num(hits["pmthitTime"], axis=1) > 0)
+        if self.cut_nr_only:
+            keep = keep & self._nr_mask(tpc)
 
-            # Process and yield each chunk
-            source_done = False
-            self.log.info(f"Simulating data in {len(unique_chunk_index_values)} chunks.")
-            for c_ix, chunk_left, chunk_right in zip(
-                unique_chunk_index_values, self.chunk_bounds[:-1], self.chunk_bounds[1:]
-            ):
+        # Drop zero-deposit TPC data without discarding the corresponding NV row.
+        tpc = tpc[ak.broadcast_arrays(active, tpc["t"])[0]]
+        tpc, hits, shifts = tpc[keep], hits[keep], shifts[ak.to_numpy(keep)]
+        # Resolve sub-ns ties before quantizing the absolute strax timestamps.
+        tpc = tpc[ak.argsort(tpc["t"], axis=1, stable=True)]
+        hits = hits[ak.argsort(hits["pmthitTime"], axis=1, stable=True)]
+        if self.event_rate > 0 and self.subtract_first_interaction_time:
+            first_tpc = ak.fill_none(ak.min(tpc["t"], axis=1), np.inf)
+            first_nv = ak.fill_none(ak.min(hits["pmthitTime"], axis=1), np.inf)
+            origin = np.minimum(first_tpc, first_nv)
+            tpc["t"] = tpc["t"] - origin
+            hits["pmthitTime"] = hits["pmthitTime"] - origin
 
-                # We do a preselection of the events that have interactions within the chunk
-                # before converting the full array to numpy (which is expensive in terms of memory)
-                m = (times_min <= chunk_right) & (times_max >= chunk_left)
-                current_chunk = interactions[m]
+        tpc = tpc[tpc["t"] < self.cut_delayed]
+        hits = hits[hits["pmthitTime"] < self.cut_delayed]
+        # Convert delays to ns integers before adding large absolute timestamps.
+        tpc["time"] = ak.values_astype(tpc["t"], np.int64) + shifts
+        hits["time"] = ak.values_astype(hits["pmthitTime"], np.int64) + shifts
 
-                if len(current_chunk) == 0:
-                    current_chunk = np.empty(0, dtype=self.dtype)
-
-                else:
-                    # Convert the chunk from awkward array to a numpy array
-                    current_chunk = full_array_to_numpy(current_chunk, self.dtype)
-
-                # Now we have the chunk of data in strax/numpy format
-                # We can now filter only the interactions within the chunk
-                select_times = current_chunk["time"] >= chunk_left
-                select_times &= current_chunk["time"] <= chunk_right
-                current_chunk = current_chunk[select_times]
-
-                # Sorting each chunk by time within the chunk
-                sort_chunk = stable_argsort(current_chunk["time"])
-                current_chunk = current_chunk[sort_chunk]
-
-                if c_ix == unique_chunk_index_values[-1]:
-                    source_done = True
-
-                yield current_chunk, chunk_left, chunk_right, source_done
-
-        elif self.neutron_veto_output:
-            # Now TPC and NV making this a bit more complicated
-
-            # We need to combine the times of TPC and NV interactions so they always end up in the same chunk
-            combined_times = np.append(interaction_time, nv_interaction_time)
-            combined_types = np.append(
-                np.zeros(len(interaction_time)), np.ones(len(nv_interaction_time))
+        streams = [(tpc, self.dtype), (hits, self.nv_dtype)]
+        self.chunk_bounds = self._joint_bounds(streams)
+        # Only expand the payload for the current chunk, not the entire ROOT file.
+        ranges = [
+            (
+                ak.fill_none(ak.min(data["time"], axis=1), np.iinfo(np.int64).max),
+                ak.fill_none(ak.max(data["time"], axis=1), np.iinfo(np.int64).min),
             )
+            for data, _ in streams
+        ]
+        for left, right in zip(self.chunk_bounds[:-1], self.chunk_bounds[1:]):
+            chunks = []
+            for (data, dtype), (first, last) in zip(streams, ranges):
+                rows = data[(first < right) & (last >= left)]
+                rows = rows[(rows["time"] >= left) & (rows["time"] < right)]
+                chunk = np.zeros(int(ak.sum(ak.num(rows["time"], axis=1))), dtype=dtype)
+                if len(chunk):
+                    for name in rows.fields:
+                        chunk[name] = awkward_to_flat_numpy(rows[name])
+                    chunk = chunk[stable_argsort(chunk["time"])]
+                chunks.append(chunk)
+            yield chunks[0], left, right, right == self.chunk_bounds[-1], chunks[1]
 
-            sort_idx = stable_argsort(combined_times)
-            combined_times = combined_times[sort_idx]
-            combined_types = combined_types[sort_idx]
-            combined_time_gaps = combined_times[1:] - combined_times[:-1]
-            combined_time_gaps = np.append(combined_time_gaps, 0)  # Add last gap
+    def _joint_bounds(self, streams):
+        """Place shared half-open boundaries in gaps after reaching the target
+        size."""
+        times = [np.asarray(ak.flatten(data["time"])) for data, _ in streams]
+        merged = stable_sort(np.concatenate(times))
+        if not len(merged):
+            return np.array([0, max(10, self.last_chunk_length)], dtype=np.int64)
 
-            combined_chunk_index = dynamic_chunking_two_outputs(
-                combined_time_gaps,
-                combined_types,
-                self.file_size_limit,
-                self.separation_scale,
-                n_bytes_per_interaction_TPC,
-                n_bytes_per_interaction_NV,
-            )
+        # Leave room for the 10 ns hitlet interval and never split an 8 ns stack.
+        gaps = np.diff(merged)
+        ends = np.flatnonzero(gaps > max(self.separation_scale, 10))
+        cumulative = np.zeros(len(ends), dtype=np.int64)
+        for time, (_, dtype) in zip(times, streams):
+            count = np.searchsorted(stable_sort(time), merged[ends], side="right")
+            cumulative += count * np.dtype(dtype).itemsize
 
-            unique_combined_chunk_index_values = np.unique(combined_chunk_index)
-
-            chunk_start = np.array(
-                [
-                    combined_times[combined_chunk_index == i][0]
-                    for i in unique_combined_chunk_index_values
-                ]
-            )
-            chunk_end = np.array(
-                [
-                    combined_times[combined_chunk_index == i][-1]
-                    for i in unique_combined_chunk_index_values
-                ]
-            )
-
-            if (len(chunk_start) > 1) & (len(chunk_end) > 1):
-                gap_length = chunk_start[1:] - chunk_end[:-1]
-                gap_length = np.append(gap_length, gap_length[-1] + self.last_chunk_length)
-                chunk_bounds = chunk_end + np.int64(self.chunk_delay_fraction * gap_length)
-                self.chunk_bounds = np.append(chunk_start[0] - self.first_chunk_left, chunk_bounds)
-
-            else:
-                self.log.warning(
-                    "Only one Chunk created! Only a few events simulated? "
-                    "If no, your chunking parameters might not be optimal. "
-                    "Try to decrease the source_rate or decrease the n_interactions_per_chunk."
-                )
-                self.chunk_bounds = [
-                    chunk_start[0] - self.first_chunk_left,
-                    chunk_end[0] + self.last_chunk_length,
-                ]
-
-            # We need to get the min and max times for each event
-            # to preselect events with interactions in the chunk bounds
-            times_min = ak.to_numpy(ak.min(interactions["time"], axis=1)).astype(np.int64)
-            times_max = ak.to_numpy(ak.max(interactions["time"], axis=1)).astype(np.int64)
-
-            times_min_nv = ak.to_numpy(ak.min(nv_interactions["time"], axis=1)).astype(np.int64)
-            times_max_nv = ak.to_numpy(ak.max(nv_interactions["time"], axis=1)).astype(np.int64)
-
-            # Process and yield each chunk
-            source_done = False
-            self.log.info(f"Simulating data in {len(unique_combined_chunk_index_values)} chunks.")
-            for c_ix, chunk_left, chunk_right in zip(
-                unique_combined_chunk_index_values, self.chunk_bounds[:-1], self.chunk_bounds[1:]
-            ):
-                m = (times_min <= chunk_right) & (times_max >= chunk_left)
-                current_chunk = interactions[m]
-
-                m_nv = (times_min_nv <= chunk_right) & (times_max_nv >= chunk_left)
-                current_chunk_nv = nv_interactions[m_nv]
-
-                if len(current_chunk) == 0:
-                    current_chunk = np.empty(0, dtype=self.dtype)
-                else:
-                    current_chunk = full_array_to_numpy(current_chunk, self.dtype)
-
-                if len(current_chunk_nv) == 0:
-                    current_chunk_nv = np.empty(0, dtype=self.nv_dtype)
-                else:
-                    current_chunk_nv = full_array_to_numpy(current_chunk_nv, self.nv_dtype)
-
-                # Now we have the chunk of data in strax/numpy format
-                # We can now filter only the interactions within the chunk
-                select_times = current_chunk["time"] >= chunk_left
-                select_times &= current_chunk["time"] <= chunk_right
-                current_chunk = current_chunk[select_times]
-
-                select_times_nv = current_chunk_nv["time"] >= chunk_left
-                select_times_nv &= current_chunk_nv["time"] <= chunk_right
-                current_chunk_nv = current_chunk_nv[select_times_nv]
-
-                # Sorting each chunk by time within the chunk
-                sort_chunk = stable_argsort(current_chunk["time"])
-                current_chunk = current_chunk[sort_chunk]
-
-                sort_chunk_nv = stable_argsort(current_chunk_nv["time"])
-                current_chunk_nv = current_chunk_nv[sort_chunk_nv]
-
-                if c_ix == unique_combined_chunk_index_values[-1]:
-                    source_done = True
-
-                yield current_chunk, chunk_left, chunk_right, source_done, current_chunk_nv
+        bounds = [merged[0] - self.first_chunk_left]
+        previous = 0
+        for i, size in zip(ends, cumulative):
+            if size - previous >= self.file_size_limit * 1e6:
+                offset = max(10, int(gaps[i] * self.chunk_delay_fraction))
+                bounds.append(merged[i] + min(offset, gaps[i]))
+                previous = size
+        bounds.append(merged[-1] + max(10, self.last_chunk_length))
+        return np.asarray(bounds, dtype=np.int64)
 
     def last_chunk_bounds(self):
         return self.chunk_bounds[-1]
@@ -659,6 +593,10 @@ class file_loader:
         # If we cut by eventid we have to read all of them first to find the start and stop index
         if self.cut_by_eventid:
             all_eventids = ttree.arrays("eventid")
+            if self.neutron_veto_output:
+                ids = ak.to_numpy(all_eventids["eventid"])
+                if np.any(ids[1:] < ids[:-1]):
+                    raise ValueError("cut_by_eventid requires sorted Geant4 event IDs")
 
             if self.entry_start is not None:
                 if self.entry_start > np.max(all_eventids["eventid"]):
@@ -720,8 +658,7 @@ class file_loader:
             entry_stop=stop_index,
         )
         eventids = ttree.arrays("eventid", entry_start=start_index, entry_stop=stop_index)
-        eventids = ak.broadcast_arrays(eventids["eventid"], interactions["x"])[0]
-        interactions["eventid"] = eventids
+        interactions["eventid"] = ak.broadcast_arrays(eventids["eventid"], interactions["x"])[0]
 
         xyz_pri = ttree.arrays(
             ["x_pri", "y_pri", "z_pri"],
@@ -730,36 +667,48 @@ class file_loader:
             entry_stop=stop_index,
         )
 
-        interactions["x_pri"] = ak.broadcast_arrays(xyz_pri["x_pri"], interactions["x"])[0]
-        interactions["y_pri"] = ak.broadcast_arrays(xyz_pri["y_pri"], interactions["x"])[0]
-        interactions["z_pri"] = ak.broadcast_arrays(xyz_pri["z_pri"], interactions["x"])[0]
+        # Handle both 1D (old format: one primary per event) and 2D jagged (new format:
+        # variable number of primaries per event) arrays for primary positions
+        if xyz_pri["x_pri"].ndim == 1:
+            # Old format: already flat, one primary per event
+            x_pri_first = xyz_pri["x_pri"]
+            y_pri_first = xyz_pri["y_pri"]
+            z_pri_first = xyz_pri["z_pri"]
+        else:
+            # New format: jagged array, may have multiple primaries per event
+            n_primaries = ak.num(xyz_pri["x_pri"], axis=1)
+            n_multi = ak.sum(n_primaries > 1)
+
+            if n_multi > 0:
+                self.log.warning(
+                    f"Found {n_multi} events with more than one primary particle. "
+                    "Only the first primary position (x_pri, y_pri, z_pri) will be used."
+                )
+
+            x_pri_first = ak.fill_none(ak.firsts(xyz_pri["x_pri"]), np.nan)
+            y_pri_first = ak.fill_none(ak.firsts(xyz_pri["y_pri"]), np.nan)
+            z_pri_first = ak.fill_none(ak.firsts(xyz_pri["z_pri"]), np.nan)
+
+        interactions["x_pri"] = ak.broadcast_arrays(x_pri_first, interactions["x"])[0]
+        interactions["y_pri"] = ak.broadcast_arrays(y_pri_first, interactions["x"])[0]
+        interactions["z_pri"] = ak.broadcast_arrays(z_pri_first, interactions["x"])[0]
 
         if self.neutron_veto_output:
-            nv_interactions = ttree.arrays(
-                self.neutron_veto_column_names,
-                entry_start=start_index,
-                entry_stop=stop_index,
-            )
+            ids = ak.to_numpy(eventids["eventid"])
+            if len(np.unique(ids)) != len(ids):
+                raise ValueError("Joint input requires unique Geant4 event IDs for stacking")
+            if np.any((ids < np.iinfo(np.int32).min) | (ids > np.iinfo(np.int32).max)):
+                raise ValueError("Geant4 event ID exceeds the int32 output range")
+            columns = ["pmthitTime", "pmthitID", "pmthitEnergy"]
+            missing = set(columns).difference(ttree.keys())
+            if missing:
+                raise ValueError(f"Missing NV branches in ROOT file: {sorted(missing)}")
+            hits = ttree.arrays(columns, entry_start=start_index, entry_stop=stop_index)
+            hits["pmthitTime"] = ak.values_astype(hits["pmthitTime"], np.float64) * 1e9
+            hits["evtid"] = ak.broadcast_arrays(eventids["eventid"], hits["pmthitTime"])[0]
+            return interactions, n_simulated_events, start_index, stop_index, hits
 
-            # Time conversion to ns
-            nv_interactions["pmthitTime"] = nv_interactions["pmthitTime"] * 10**9
-
-            # Add event numbers
-            nv_eventids = ttree.arrays(
-                "eventid",
-                entry_start=start_index,
-                entry_stop=stop_index,
-            )
-            nv_eventids = ak.broadcast_arrays(
-                nv_eventids["eventid"], nv_interactions["pmthitTime"]
-            )[0]
-            nv_interactions["evtid"] = nv_eventids
-
-            return interactions, n_simulated_events, start_index, stop_index, nv_interactions
-
-        else:
-
-            return interactions, n_simulated_events, start_index, stop_index
+        return interactions, n_simulated_events, start_index, stop_index
 
     def _get_ttree(self):
         """Function which searches for the correct ttree in MC root file.
