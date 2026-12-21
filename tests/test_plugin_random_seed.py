@@ -21,14 +21,12 @@ class TestPluginRandomSeeds(unittest.TestCase):
             cls.temp_dir.name,
             simulation_config=test_simulation_config,
         )
-        cls.test_context.set_config(
-            {
-                "path": cls.temp_dir.name,
-                "file_name": test_root_file_name,
-                "entry_start": 0,
-                "entry_stop": 10,
-            }
-        )
+        cls.test_context.set_config({
+            "path": cls.temp_dir.name,
+            "file_name": test_root_file_name,
+            "entry_start": 0,
+            "entry_stop": 10,
+        })
 
         # Get all registered fuse plutins.
         cls.all_registered_fuse_plugins = {}
@@ -55,12 +53,10 @@ class TestPluginRandomSeeds(unittest.TestCase):
         TIMEOUT * 4, exception_message="test_if_plugins_get_user_seed timed out"
     )
     def test_if_plugins_get_user_seed(self):
-        self.test_context.set_config(
-            {
-                "deterministic_seed": False,
-                "user_defined_random_seed": 42,
-            }
-        )
+        self.test_context.set_config({
+            "deterministic_seed": False,
+            "user_defined_random_seed": 42,
+        })
 
         # Lets check the random seed for all fuse plugins
         for key in self.all_registered_fuse_plugins.keys():
@@ -88,12 +84,10 @@ class TestPluginRandomSeeds(unittest.TestCase):
         TIMEOUT, exception_message="test_if_negative_seeds_are_intercepted timed out"
     )
     def test_if_negative_seeds_are_intercepted(self):
-        self.test_context.set_config(
-            {
-                "deterministic_seed": False,
-                "user_defined_random_seed": -42,
-            }
-        )
+        self.test_context.set_config({
+            "deterministic_seed": False,
+            "user_defined_random_seed": -42,
+        })
 
         # Lets check the random seed for all fuse plugins
         for key in self.all_registered_fuse_plugins.keys():

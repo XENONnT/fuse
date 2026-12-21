@@ -17,13 +17,11 @@ class TestMicroPhysicsBase(unittest.TestCase):
 
         cls.test_context = fuse.context.microphysics_context(cls.temp_dir.name)
 
-        cls.test_context.set_config(
-            {
-                "path": cls.temp_dir.name,
-                "file_name": test_root_file_name,
-                "entry_stop": 25,
-            }
-        )
+        cls.test_context.set_config({
+            "path": cls.temp_dir.name,
+            "file_name": test_root_file_name,
+            "entry_stop": 25,
+        })
 
         cls.run_number = "TestRun_00000"
 
@@ -89,13 +87,11 @@ class TestMicroPhysicsAlternativePlugins(TestMicroPhysicsBase):
             self.temp_dir.name,
             extra_plugins=[fuse.plugins.BBFYields],
         )
-        self.test_context.set_config(
-            {
-                "path": self.temp_dir.name,
-                "file_name": test_root_file_name,
-                "entry_stop": 25,
-            }
-        )
+        self.test_context.set_config({
+            "path": self.temp_dir.name,
+            "file_name": test_root_file_name,
+            "entry_stop": 25,
+        })
         self.test_context.make(self.run_number, "quanta")
 
 
