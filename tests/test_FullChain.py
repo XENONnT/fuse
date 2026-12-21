@@ -23,13 +23,11 @@ class TestFullChainBase(unittest.TestCase):
             simulation_config=test_simulation_config,
         )
 
-        cls.test_context.set_config(
-            {
-                "path": cls.temp_dir.name,
-                "file_name": test_root_file_name,
-                "entry_stop": 5,
-            }
-        )
+        cls.test_context.set_config({
+            "path": cls.temp_dir.name,
+            "file_name": test_root_file_name,
+            "entry_stop": 5,
+        })
 
         cls.run_number = "TestRun_00000"
 
@@ -101,15 +99,13 @@ class TestFullChain(TestFullChainBase):
 
     @timeout_decorator.timeout(TIMEOUT, exception_message="ElectronDrift_inverseFDC timed out")
     def test_ElectronDrift_inverseFDC(self):
-        self.test_context.set_config(
-            {
-                "field_distortion_model": "inverse_fdc",
-                "fdc_map_fuse": (
-                    "itp_map://resource://XnT_3D_FDC_xyt_dummy_all_zeros_v0.1.json.gz?"
-                    "&fmt=json.gz&method=WeightedNearestNeighbors"
-                ),
-            }
-        )
+        self.test_context.set_config({
+            "field_distortion_model": "inverse_fdc",
+            "fdc_map_fuse": (
+                "itp_map://resource://XnT_3D_FDC_xyt_dummy_all_zeros_v0.1.json.gz?"
+                "&fmt=json.gz&method=WeightedNearestNeighbors"
+            ),
+        })
         self.test_context.make(self.run_number, "drifted_electrons")
 
     @timeout_decorator.timeout(TIMEOUT, exception_message="ElectronDrift_comsolFDC timed out")

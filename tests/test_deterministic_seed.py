@@ -26,26 +26,22 @@ class TestDeterministicSeed(unittest.TestCase):
             simulation_config=test_simulation_config,
         )
 
-        self.test_context_0.set_config(
-            {
-                "path": self.temp_dir_0.name,
-                "file_name": test_root_file_name,
-                "entry_stop": 5,
-            }
-        )
+        self.test_context_0.set_config({
+            "path": self.temp_dir_0.name,
+            "file_name": test_root_file_name,
+            "entry_stop": 5,
+        })
 
         self.test_context_1 = fuse.context.xenonnt_fuse_full_chain_simulation(
             output_folder=self.temp_dir_1.name,
             simulation_config=test_simulation_config,
         )
 
-        self.test_context_1.set_config(
-            {
-                "path": self.temp_dir_1.name,
-                "file_name": test_root_file_name,
-                "entry_stop": 5,
-            }
-        )
+        self.test_context_1.set_config({
+            "path": self.temp_dir_1.name,
+            "file_name": test_root_file_name,
+            "entry_stop": 5,
+        })
 
         self.run_number_0 = "TestRun_00000"
         self.run_number_1 = "TestRun_00001"
@@ -58,7 +54,6 @@ class TestDeterministicSeed(unittest.TestCase):
     def test_MicroPhysics_SameSeed(self):
         """Test that the same run_number and lineage produce the same random
         seed and thus the same output."""
-
         self.test_context_0.make(self.run_number_0, "microphysics_summary")
         self.test_context_1.make(self.run_number_1, "microphysics_summary")
 
@@ -75,7 +70,6 @@ class TestDeterministicSeed(unittest.TestCase):
     def test_MicroPhysics_DifferentSeed(self):
         """Test that a different run_number produce a different random seed and
         thus different output."""
-
         self.test_context_0.make(self.run_number_0, "microphysics_summary")
         self.test_context_1.make(self.run_number_1, "microphysics_summary")
 
@@ -92,7 +86,6 @@ class TestDeterministicSeed(unittest.TestCase):
     def test_FullChain_SameSeed(self):
         """Test that the same run_number and lineage produce the same random
         seed and thus the same output."""
-
         self.test_context_0.make(self.run_number_0, "raw_records")
         self.test_context_1.make(self.run_number_1, "raw_records")
 
@@ -109,7 +102,6 @@ class TestDeterministicSeed(unittest.TestCase):
     def test_FullChain_DifferentSeed(self):
         """Test that a different run_number produce a different random seed and
         thus different output."""
-
         self.test_context_0.make(self.run_number_0, "raw_records")
         self.test_context_1.make(self.run_number_1, "raw_records")
 

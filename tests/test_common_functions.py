@@ -6,13 +6,11 @@ from fuse.common import awkward_to_flat_numpy, full_array_to_numpy, dynamic_chun
 
 class TestFullArrayToNumpy(unittest.TestCase):
     def test_full_array_to_numpy(self):
-        array = ak.Array(
-            {
-                "x": [[1, 2, 3], [4, 5], [6]],
-                "y": [[7, 8, 9], [10, 11], [12]],
-                "z": [[13, 14, 15], [16, 17], [18]],
-            }
-        )
+        array = ak.Array({
+            "x": [[1, 2, 3], [4, 5], [6]],
+            "y": [[7, 8, 9], [10, 11], [12]],
+            "z": [[13, 14, 15], [16, 17], [18]],
+        })
         dtype = np.dtype([("x", np.int64), ("y", np.int64), ("z", np.int64)])
         expected_output = np.zeros(6, dtype=dtype)
         expected_output["x"] = [1, 2, 3, 4, 5, 6]
