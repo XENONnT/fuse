@@ -119,14 +119,14 @@ class ChunkInput(FuseBasePlugin):
     nr_only = straxen.URLConfig(
         default=False,
         type=bool,
-        help="Filter only nuclear recoil events "
-        "(maximum ER energy deposit according to maximal_er_energy)",
+        help="Select TPC events with NR energy and ER energy below maximal_er_energy. "
+        "This selection does not apply to NV photons.",
     )
 
     maximal_er_energy = straxen.URLConfig(
         default=10,
         type=(int, float),
-        help="Filter only nuclear recoil events (maximum ER energy deposit 10 keV)",
+        help="Exclusive upper limit on TPC ER energy [keV] when nr_only is enabled.",
     )
 
     first_chunk_left = straxen.URLConfig(
@@ -200,7 +200,7 @@ class ChunkInput(FuseBasePlugin):
 class ChunkInputWithNV(ChunkInput):
     """Read TPC interactions and NV photons on a common Geant4 event clock."""
 
-    __version__ = "0.5.0"
+    __version__ = "0.5.1"
     neutron_veto_output = True
     provides = ("geant4_interactions", "nv_pmthits")
     data_kind = {name: name for name in provides}
@@ -486,12 +486,15 @@ class file_loader:
         hits = hits[(hits["pmthitID"] >= 2000) & (hits["pmthitID"] < 2120)]
         active = ak.sum(tpc["ed"], axis=1) > 0
         keep = active | (ak.num(hits["pmthitTime"], axis=1) > 0)
-        if self.cut_nr_only:
-            keep = keep & self._nr_mask(tpc)
 
         # Drop zero-deposit TPC data without discarding the corresponding NV row.
         tpc = tpc[ak.broadcast_arrays(active, tpc["t"])[0]]
         tpc, hits, shifts = tpc[keep], hits[keep], shifts[ak.to_numpy(keep)]
+
+        # Evaluate the full TPC energy before the delay cut, but retain the
+        # original deposits while setting the common clock and chunk boundaries.
+        nr_mask = self._nr_mask(tpc) if self.cut_nr_only else None
+
         # Resolve sub-ns ties before quantizing the absolute strax timestamps.
         tpc = tpc[ak.argsort(tpc["t"], axis=1, stable=True)]
         hits = hits[ak.argsort(hits["pmthitTime"], axis=1, stable=True)]
@@ -510,6 +513,10 @@ class file_loader:
 
         streams = [(tpc, self.dtype), (hits, self.nv_dtype)]
         self.chunk_bounds = self._joint_bounds(streams)
+        if nr_mask is not None:
+            # NV can still see photons from events rejected by the TPC selection.
+            streams[0] = (tpc[nr_mask], self.dtype)
+
         # Only expand the payload for the current chunk, not the entire ROOT file.
         ranges = [
             (

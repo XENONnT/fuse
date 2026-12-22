@@ -106,7 +106,7 @@ def test_one_sided_and_empty_rows_do_not_shift_pairing(fixed):
 
 
 @pytest.mark.parametrize("nv", [True, False])
-def test_nr_selection_strict_threshold_and_shared_ids(nv):
+def test_nr_selection_strict_threshold_only_filters_tpc(nv):
     events = [
         (10, [(10, 1, True), (20, 4.5, False)], [15]),
         (20, [(10, 1, True), (20, 5.0, False)], [15]),
@@ -119,8 +119,8 @@ def test_nr_selection_strict_threshold_and_shared_ids(nv):
     np.testing.assert_array_equal(tpc["eventid"], [10, 10, 50])
     if nv:
         hits = _join(chunks, 4)
-        np.testing.assert_array_equal(hits["evtid"], [10, 50])
-        np.testing.assert_array_equal(hits["time"] - tpc["time"][[0, 2]], [5, 15])
+        np.testing.assert_array_equal(hits["evtid"], [10, 20, 30, 40, 50])
+        np.testing.assert_array_equal(hits["time"][[0, 4]] - tpc["time"][[0, 2]], [5, 15])
 
 
 def test_tpc_only_keeps_preselection_before_sampling():
@@ -184,11 +184,46 @@ def test_empty_and_rejected_rows_keep_original_clock_slots(fixed):
         shifts = np.sort(
             np.random.default_rng(SEED).uniform(0, 4 * SPACING, size=4).astype(np.int64)
         )
-    np.testing.assert_array_equal(nv["time"], shifts[[0, 3]] + [0, 1])
+    np.testing.assert_array_equal(_join(chunks, 0)["eventid"], [2, 9])
+    np.testing.assert_array_equal(nv["evtid"], [2, 7, 9])
+    np.testing.assert_array_equal(nv["time"], shifts[[0, 2, 3]] + [0, 2, 1])
+
+
+@pytest.mark.parametrize("rate,subtract", [(RATE, True), (RATE, False), (0, True)])
+def test_nr_only_preserves_nv_photons_and_chunk_boundaries(rate, subtract):
+    events = [
+        (1, [(10, 3, False)], [12, 14]),
+        (2, [], [1024]),
+        (3, [(2048, 1, False)], []),
+        (4, [(3072, 2, True)], [3071]),
+    ]
+    options = dict(
+        event_rate=rate,
+        subtract_first_interaction_time=subtract,
+        separation_scale=100,
+        file_size_limit=1e-6,
+    )
+    reference = _read(events, **options)
+    selected = _read(events, cut_nr_only=True, **options)
+    assert len(selected) == len(reference) == 4
+    for before, after in zip(reference, selected):
+        assert before[1:4] == after[1:4]
+        np.testing.assert_array_equal(after[4], before[4])
+    np.testing.assert_array_equal(_join(selected, 4)["evtid"], [1, 1, 2, 4])
+    tpc = _join(reference, 0)
+    np.testing.assert_array_equal(_join(selected, 0), tpc[tpc["eventid"] == 4])
+
+
+def test_nr_only_uses_full_energy_and_original_nv_delay():
+    # Late ER energy rejects the TPC event. Its first deposit still sets time zero.
+    events = [(7, [(10, 1, True), (40, 10, False)], [12, 13])]
+    chunks = _read(events, cut_nr_only=True, cut_delayed=3)
+    assert not len(_join(chunks, 0))
+    np.testing.assert_array_equal(_join(chunks, 4)["time"], [START + 2])
 
 
 def test_no_rows_after_selection_gives_one_empty_chunk():
-    chunks = _read([(7, [(1, 3, False)], [2])], cut_nr_only=True)
+    chunks = _read([(7, [(1, 3, False)], [2])], cut_nr_only=True, cut_delayed=1)
     assert len(chunks) == 1
     assert not len(chunks[0][0]) and not len(chunks[0][4])
 
